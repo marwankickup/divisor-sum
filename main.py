@@ -33,8 +33,19 @@ MR_BASES = (2, 325, 9375, 28178, 450775, 9780504, 1795265022)
 
 _SMALL_CHECK = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
 
+_PRIME_CACHE = {}
+
 
 def is_prime(n):
+    cached = _PRIME_CACHE.get(n)
+    if cached is not None:
+        return cached
+    result = _is_prime_uncached(n)
+    _PRIME_CACHE[n] = result
+    return result
+
+
+def _is_prime_uncached(n):
     if n < 2:
         return False
     for p in _SMALL_CHECK:
@@ -66,8 +77,12 @@ def _brent_attempt(n, c, y):
 
     Returns a nontrivial divisor, or n when this run's cycle closed
     without exposing one (the caller then retries with new values).
+    Differences are folded into the gcd accumulator four at a time
+    before reducing modulo n, which keeps the hot loop lean; the sign
+    of a difference does not matter for the gcd test.
     """
-    m = 128
+    gcd_local = gcd
+    m = 256
     g = 1
     r = 1
     q = 1
@@ -75,20 +90,34 @@ def _brent_attempt(n, c, y):
     ys = y
     while g == 1:
         x = y
-        for _ in range(r):
+        left = r
+        while left:
             y = (y * y + c) % n
+            left -= 1
         k = 0
         while k < r and g == 1:
             ys = y
             take = m if m < r - k else r - k
-            for _ in range(take):
+            while take >= 4:
                 y = (y * y + c) % n
-                diff = x - y if x >= y else y - x
-                q = (q * diff) % n
-            g = gcd(q, n)
+                d1 = x - y
+                y = (y * y + c) % n
+                d2 = x - y
+                y = (y * y + c) % n
+                d3 = x - y
+                y = (y * y + c) % n
+                q = (q * d1 * d2 * d3 * (x - y)) % n
+                take -= 4
+            while take:
+                y = (y * y + c) % n
+                q = (q * (x - y)) % n
+                take -= 1
+            g = gcd_local(q, n)
             k += m
         r <<= 1
-        if r > (1 << 22):
+        if r > (1 << 20):
+            # Far beyond the collision scale of any factor below 2^31;
+            # only a pathological walk gets here, so re-roll it.
             return n
     if g == n:
         # Replay the last batch one step at a time to isolate the factor.
@@ -96,12 +125,18 @@ def _brent_attempt(n, c, y):
         steps = 0
         while g == 1:
             ys = (ys * ys + c) % n
-            diff = x - ys if x >= ys else ys - x
-            g = gcd(diff, n)
+            g = gcd_local(x - ys, n)
             steps += 1
             if steps > m + 2:
                 return n
     return g
+
+
+def _splitmix64(z):
+    z = (z + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    return z ^ (z >> 31)
 
 
 def pollard_brent(n):
@@ -115,11 +150,19 @@ def pollard_brent(n):
         if c % n == 0 or c % n == n - 2:
             attempt += 1
             continue
-        y = (2 + attempt) % n
+        # A start hashed from n itself: deterministic across runs, but
+        # different numbers do not all walk the same unlucky path.
+        y = _splitmix64(n + attempt * 0x9E3779B97F4A7C15) % n
+        if y < 2:
+            y += 2
         d = _brent_attempt(n, c, y)
         if 1 < d < n:
             return d
         attempt += 1
+
+
+_FACTOR_CACHE = {}
+_SPLIT_CACHE = {}
 
 
 def _factor_into(n, factors):
@@ -129,7 +172,13 @@ def _factor_into(n, factors):
         m = stack.pop()
         if m == 1:
             continue
+        known = _FACTOR_CACHE.get(m)
+        if known is not None:
+            for p, e in known.items():
+                factors[p] = factors.get(p, 0) + e
+            continue
         if is_prime(m):
+            _FACTOR_CACHE[m] = {m: 1}
             factors[m] = factors.get(m, 0) + 1
             continue
         root = isqrt(m)
@@ -137,7 +186,10 @@ def _factor_into(n, factors):
             stack.append(root)
             stack.append(root)
             continue
-        d = pollard_brent(m)
+        d = _SPLIT_CACHE.get(m)
+        if d is None:
+            d = pollard_brent(m)
+            _SPLIT_CACHE[m] = d
         stack.append(d)
         stack.append(m // d)
 
