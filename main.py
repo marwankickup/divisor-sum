@@ -1,26 +1,16 @@
 import os
 from math import gcd, isqrt
 
-
-def sieve(n):
-    bs = bytearray(b"\x01") * (n + 1)
-    bs[0:2] = b"\x00\x00"
-    for i in range(2, isqrt(n) + 1):
-        if bs[i]:
-            bs[i * i:n + 1:i] = b"\x00" * ((n - i * i) // i + 1)
-    return [i for i in range(n + 1) if bs[i]]
-
-
-PRIMES = sieve(1000)
+PRIMES = []
+for _i in range(2, 1000):
+    if all(_i % _p for _p in PRIMES if _p * _p <= _i):
+        PRIMES.append(_i)
 BASES = (2, 325, 9375, 28178, 450775, 9780504, 1795265022)
 
 
 def is_prime(n):
     if n < 2:
         return False
-    for p in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37):
-        if n % p == 0:
-            return n == p
     d = n - 1
     s = (d & -d).bit_length() - 1
     d >>= s
@@ -49,7 +39,6 @@ def rho(n):
         r = 1
         q = 1
         g = 1
-        m = 128
         while g == 1:
             x = y
             for _ in range(r):
@@ -57,11 +46,11 @@ def rho(n):
             k = 0
             while k < r and g == 1:
                 ys = y
-                for _ in range(min(m, r - k)):
+                for _ in range(min(256, r - k)):
                     y = (y * y + c) % n
                     q = q * abs(x - y) % n
                 g = gcd(q, n)
-                k += m
+                k += 256
             r <<= 1
         if g == n:
             g = 1
@@ -79,6 +68,13 @@ def factor(n, out):
         return
     if is_prime(n):
         out[n] = out.get(n, 0) + 1
+        return
+    r = isqrt(n)
+    if r * r == n:
+        sub = {}
+        factor(r, sub)
+        for p, e in sub.items():
+            out[p] = out.get(p, 0) + 2 * e
         return
     d = rho(n)
     factor(d, out)
